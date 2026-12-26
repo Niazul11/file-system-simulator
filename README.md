@@ -4,6 +4,8 @@
 
 **A Unix-style file system on a simulated 8 KB disk, with inodes, a journal and crash recovery**
 
+**[Open the live demo](https://niazul11.github.io/file-system-simulator/)**
+
 Create files in a browser terminal, see every block they use, and cut the power in the middle of a write to see what a journal is for. The file system is written from scratch in TypeScript. All of its state is stored as bytes on the simulated disk, and only whole blocks can be read or written.
 
 ![The terminal on the left and the map of the disk on the right, after a power cut without the journal](docs/preview.png)
