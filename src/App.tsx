@@ -90,7 +90,7 @@ export default function App() {
               New disk
             </button>
           </div>
-          <Terminal lines={lines} cwd={shell.cwd} onRun={(command) => run([command], shell, lines)} />
+          <Terminal lines={lines} cwd={shell.cwd} onRun={(command) => run([command], shell, lines)} complete={(input) => shell.complete(input)} />
 
           <section>
             <h2>Writes of the last change</h2>

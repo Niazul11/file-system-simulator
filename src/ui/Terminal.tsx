@@ -1,7 +1,14 @@
 import { FormEvent, KeyboardEvent, useEffect, useRef, useState } from 'react';
 import type { Line } from '../shell';
 
-export default function Terminal({ lines, cwd, onRun }: { lines: Line[]; cwd: string; onRun: (command: string) => void }) {
+interface Props {
+  lines: Line[];
+  cwd: string;
+  onRun: (command: string) => void;
+  complete: (input: string) => string;
+}
+
+export default function Terminal({ lines, cwd, onRun, complete }: Props) {
   const [input, setInput] = useState('');
   const [history, setHistory] = useState<string[]>([]);
   const [position, setPosition] = useState(0); // how many commands back the arrow keys have gone
@@ -19,7 +26,15 @@ export default function Terminal({ lines, cwd, onRun }: { lines: Line[]; cwd: st
     onRun(input);
   }
 
-  function recall(e: KeyboardEvent) {
+  function onKey(e: KeyboardEvent) {
+    if (e.key === 'Tab' && !e.shiftKey) {
+      // When there is nothing to complete, Tab moves to the next control as usual.
+      const completed = complete(input);
+      if (!input || completed === input) return;
+      e.preventDefault();
+      setInput(completed);
+      return;
+    }
     const next = position + ({ ArrowUp: 1, ArrowDown: -1 }[e.key] ?? 0);
     if (next === position || next < 0 || next > history.length) return;
     e.preventDefault();
@@ -38,7 +53,7 @@ export default function Terminal({ lines, cwd, onRun }: { lines: Line[]; cwd: st
       </div>
       <form onSubmit={submit}>
         <label htmlFor="command">{cwd} $</label>
-        <input id="command" value={input} onChange={(e) => setInput(e.target.value)} onKeyDown={recall} placeholder="Type a command, for example: ls"
+        <input id="command" value={input} onChange={(e) => setInput(e.target.value)} onKeyDown={onKey} placeholder="Type a command, for example: ls"
           autoComplete="off" autoCapitalize="none" spellCheck={false} />
       </form>
     </div>

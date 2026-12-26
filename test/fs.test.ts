@@ -56,6 +56,20 @@ test('a hard link keeps the content until the last name is gone', () => {
   assert.deepEqual(check(fs), []);
 });
 
+test('removing a full tree fits in one change and spares a file that has another name outside', () => {
+  const fs = freshFs();
+  fs.makeDirectory('/d');
+  fs.makeDirectory('/d/e');
+  fs.writeFile('/d/e/kept', text('hello'));
+  fs.link('/d/e/kept', '/outside');
+  for (let i = fs.usage().usedInodes; i < INODE_COUNT - 1; i++) fs.writeFile(`/d/${i % 2 ? 'e/' : ''}f${i}`, bytes(150, i));
+  fs.removeTree('/d');
+  assert.deepEqual(contents(fs), { '/outside': String(text('hello')) });
+  assert.equal(fs.stat('/outside').links, 1);
+  assert.deepEqual(fs.usage(), { usedBlocks: 2, totalBlocks: DATA_BLOCKS, usedInodes: 2, totalInodes: INODE_COUNT - 1 });
+  assert.deepEqual(check(fs), []);
+});
+
 test('rename moves, replaces an old file, and refuses to put a directory into itself', () => {
   const fs = freshFs();
   fs.makeDirectory('/d');
@@ -130,6 +144,7 @@ const scenarios: Record<string, (fs: FileSystem) => void> = {
   'make a directory': (fs) => fs.makeDirectory('/docs/inner'),
   'remove a file': (fs) => fs.removeFile('/docs/a'),
   'remove a directory': (fs) => fs.removeDirectory('/empty'),
+  'remove a directory with everything in it': (fs) => fs.removeTree('/docs'),
   'add a hard link': (fs) => fs.link('/docs/a', '/again'),
   'move over another file': (fs) => fs.rename('/docs/a', '/b'),
 };
@@ -139,6 +154,8 @@ function prepared(useJournal: boolean) {
   fs.makeDirectory('/docs');
   fs.makeDirectory('/empty');
   fs.writeFile('/docs/a', bytes(400));
+  fs.makeDirectory('/docs/sub');
+  fs.writeFile('/docs/sub/x', bytes(70, 6));
   fs.writeFile('/b', bytes(100, 3));
   fs.writeFile('/c', bytes(10, 4)); // fills the first block of the root directory
   return fs;

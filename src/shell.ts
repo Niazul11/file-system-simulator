@@ -10,10 +10,13 @@ export interface Line {
 
 const HELP = `Files         ls [-l] · cat F · echo TEXT > F · echo TEXT >> F · fill F BYTES
               touch F · cp A B · mv A B · ln A B · rm F · stat F
-Directories   mkdir D · rmdir D · cd D · pwd
+Directories   mkdir D · rmdir D · rm -r D · cd D · pwd · tree · find NAME
 Disk          df · fsck (check) · fsck -y (repair) · journal on|off
 Power         crash N (cut the power after N more block writes) · reboot
-Other         clear · help`;
+Other         clear · help · Tab completes a name`;
+
+const COMMANDS = ['cat', 'cd', 'clear', 'cp', 'crash', 'df', 'echo', 'fill', 'find', 'fsck', 'help', 'journal', 'ln', 'ls', 'mkdir', 'mv', 'pwd',
+  'reboot', 'rm', 'rmdir', 'stat', 'touch', 'tree'];
 
 export class Shell {
   cwd = '/';
@@ -93,12 +96,25 @@ export class Shell {
       case 'ln':
         return fs.link(path(0), target(path(0), path(1)));
       case 'rm':
-        return fs.removeFile(path(0));
+        if (args[0] !== '-r') return fs.removeFile(path(0));
+        this.mustBeOutside(path(1));
+        return fs.removeTree(path(1));
       case 'mkdir':
         return fs.makeDirectory(path(0));
       case 'rmdir':
-        if (`${this.cwd}/`.startsWith(`${path(0)}/`)) throw new FsError('You are inside this directory. Leave it first: cd ..');
+        this.mustBeOutside(path(0));
         return fs.removeDirectory(path(0));
+      case 'tree': {
+        const top = args[0] ? path(0) : this.cwd;
+        const lines = this.walk(top).map((e) => `${'  '.repeat(e.depth + 1)}${e.name}${e.isDirectory ? '/' : ''}`);
+        return [top, ...lines].join('\n');
+      }
+      case 'find': {
+        if (!args[0]) throw new FsError('Use it like this: find note');
+        const wanted = args[0].toLowerCase();
+        const found = this.walk(this.cwd).filter((e) => e.name.toLowerCase().includes(wanted));
+        return found.map((e) => e.path).join('\n') || `Nothing below ${this.cwd} has "${args[0]}" in its name.`;
+      }
       case 'stat': {
         const s = fs.stat(path(0));
         return `inode ${s.number}, ${s.type}, ${s.size} bytes, ${s.links} ${s.links === 1 ? 'name' : 'names'}\nblocks: ${s.blocks.join(' ') || 'none'}${s.indirect ? `\nindirect block: ${s.indirect}` : ''}`;
@@ -139,6 +155,41 @@ export class Shell {
       default:
         throw new FsError(`${name}: unknown command. Type help`);
     }
+  }
+
+  // Completes the last word: a command at the start of the line, a file or directory name after that.
+  complete(input: string): string {
+    if (this.fs.disk.isOff) return input;
+    const last = input.match(/[^\s>]*$/)![0];
+    const start = input.slice(0, input.length - last.length);
+    const slash = last.lastIndexOf('/') + 1;
+    const typed = last.slice(slash);
+    let options: string[];
+    if (!start.trim()) {
+      options = COMMANDS.filter((c) => c.startsWith(typed)).map((c) => `${c} `);
+    } else {
+      const directory = this.absolute(last.slice(0, slash));
+      if (!this.fs.exists(directory) || this.fs.stat(directory).type !== 'directory') return input;
+      options = this.fs.list(directory).filter((e) => e.name.startsWith(typed)).map((e) => `${e.name}${e.info.type === 'directory' ? '/' : ' '}`);
+    }
+    if (options.length === 0) return input;
+    // With several matches, go as far as they all agree.
+    let common = options[0];
+    while (!options.every((o) => o.startsWith(common))) common = common.slice(0, -1);
+    return start + last.slice(0, slash) + common;
+  }
+
+  // Everything below a directory, parents before their content.
+  private walk(directory: string, depth = 0): { path: string; name: string; depth: number; isDirectory: boolean }[] {
+    return this.fs.list(directory).flatMap((e) => {
+      const path = `${directory === '/' ? '' : directory}/${e.name}`;
+      const isDirectory = e.info.type === 'directory';
+      return [{ path, name: e.name, depth, isDirectory }, ...(isDirectory ? this.walk(path, depth + 1) : [])];
+    });
+  }
+
+  private mustBeOutside(directory: string) {
+    if (`${this.cwd}/`.startsWith(`${directory}/`)) throw new FsError('You are inside this directory. Leave it first: cd ..');
   }
 
   private absolute(path: string): string {

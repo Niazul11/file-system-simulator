@@ -124,6 +124,16 @@ export class FileSystem {
     });
   }
 
+  // Removes a directory with everything in it, as one change: after a power cut it is all there or all gone.
+  removeTree(path: string) {
+    this.change(() => {
+      const { parent, name, number } = this.locate(path);
+      if (!number) throw new FsError(`${path} was not found`);
+      this.removeEntry(parent, name);
+      this.dropTree(number);
+    });
+  }
+
   // Moves or renames. An existing file at the new place is replaced in the same step, so one of the two always exists.
   rename(from: string, to: string) {
     this.change(() => {
@@ -292,6 +302,11 @@ export class FileSystem {
     this.freeContent(inode);
     this.saveInode(number, emptyInode());
     this.markInode(number, false);
+  }
+
+  private dropTree(number: number) {
+    if (this.inode(number).type === 'directory') for (const entry of this.entries(number)) this.dropTree(entry.inode);
+    this.dropLink(number); // a file that also has a name outside this directory only loses one link
   }
 
   // ---------- directories

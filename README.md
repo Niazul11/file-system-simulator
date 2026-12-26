@@ -17,7 +17,7 @@ Create files in a browser terminal, see every block they use, and cut the power 
 | `crash 6`, then `echo new > a.txt`, then `reboot` | The journal finishes or discards the interrupted change |
 | `journal off`, `crash 2`, `rm a.txt`, `reboot`, `fsck` | The damage that the same power cut does without a journal |
 
-`help` lists all commands. The buttons above the terminal run three of these examples.
+`help` lists all commands, including `tree`, `find` and `rm -r`. Tab completes names. The buttons above the terminal run three of these examples.
 
 ## Layout of the disk
 
@@ -50,9 +50,10 @@ When the computer starts again, a journal with a valid commit block is finished,
 npm test
 ```
 
-- **Every possible power cut:** seven operations are interrupted after each single block write. After the restart the operation must be complete or must not have happened, and the check must find no problem.
+- **Every possible power cut:** eight operations are interrupted after each single block write. After the restart the operation must be complete or must not have happened, and the check must find no problem.
 - **A second power cut during recovery** must also do no harm.
 - **5,000 random commands** with hundreds of power cuts in between must always match a simple in-memory model.
+- **`rm -r` on a whole tree** is one change, so it is never half done.
 - **Without the journal** the same cuts must damage the disk, and `fsck -y` must make it consistent again.
 
 ## Limits
