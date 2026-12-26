@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { Disk, Write } from './fs/disk';
 import { FileSystem } from './fs/file-system';
 import { mapBlocks } from './fs/block-map';
@@ -31,6 +31,7 @@ function newShell() {
 interface Change {
   command: string;
   writes: Write[];
+  id: number;
 }
 
 export default function App() {
@@ -39,6 +40,7 @@ export default function App() {
   const [lines, setLines] = useState<Line[]>([WELCOME]);
   const [change, setChange] = useState<Change | null>(null);
   const [selected, setSelected] = useState(DATA_START);
+  const changes = useRef(0);
 
   function run(commands: string[], on: Shell, before: Line[]) {
     let next = before;
@@ -50,7 +52,7 @@ export default function App() {
       next = [...next, ...on.run(command)];
       // Keep showing the last change while commands that only read are typed.
       const writes = on.fs.disk.log;
-      if (writes.length > 0) setChange({ command, writes });
+      if (writes.length > 0) setChange({ command, writes, id: ++changes.current });
     }
     setLines(next);
   }
@@ -136,7 +138,7 @@ export default function App() {
               </dd>
             </div>
           </dl>
-          <DiskMap blocks={blocks} writes={change?.writes ?? []} selected={selected} onSelect={setSelected} />
+          <DiskMap blocks={blocks} writes={change?.writes ?? []} changeId={change?.id ?? 0} selected={selected} onSelect={setSelected} />
           <BlockDetails block={selected} info={blocks[selected]} data={fs.disk.read(selected)} />
         </section>
       </main>

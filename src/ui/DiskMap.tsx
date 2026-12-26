@@ -19,13 +19,17 @@ export const KIND_NAMES: Record<BlockKind, string> = {
 interface Props {
   blocks: BlockInfo[];
   writes: Write[];
+  changeId: number; // a new number starts the flashes again
   selected: number;
   onSelect: (block: number) => void;
 }
 
-export default function DiskMap({ blocks, writes, selected, onSelect }: Props) {
+export default function DiskMap({ blocks, writes, changeId, selected, onSelect }: Props) {
   const grid = useRef<HTMLDivElement>(null);
-  const written = new Set(writes.map((w) => w.block));
+  // For each written block, the position of its last write. The flashes play in that order.
+  const written = new Map(writes.map((w, i) => [w.block, i]));
+  // One set of writes always takes about a second and a half, however many there are.
+  const pause = Math.min(120, 1500 / Math.max(1, writes.length));
   const owner = blocks[selected].owner;
 
   // The map is one tab stop; the arrow keys move inside it.
@@ -52,6 +56,7 @@ export default function DiskMap({ blocks, writes, selected, onSelect }: Props) {
             onClick={() => onSelect(i)}
           >
             {i}
+            {written.has(i) && <span key={changeId} className="flash" style={{ animationDelay: `${written.get(i)! * pause}ms` }} aria-hidden />}
           </button>
         ))}
       </div>
