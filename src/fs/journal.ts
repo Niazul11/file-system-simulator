@@ -2,12 +2,12 @@
 // between any two writes. So the new blocks are first written to the journal, then a commit block, and only then to
 // their real places:
 //
-//   header (which blocks) | copy 1 | copy 2 | ... | commit block (checksum)
+//   header (number of the change, which blocks) | copy 1 | copy 2 | ... | commit block (checksum)
 //
 // After a crash there are two cases. The commit block is there and matches: copy the blocks to their places again.
 // It is not there: the change never happened, and the real places have not been touched yet.
 import { BLOCK_SIZE, Disk } from './disk';
-import { JOURNAL_BLOCKS, JOURNAL_START } from './layout';
+import { decodeNumbers, encodeNumbers, JOURNAL_BLOCKS, JOURNAL_START } from './layout';
 
 const HEADER = 0x4a; // "J"
 const COMMIT = 0x43; // "C"
@@ -17,8 +17,8 @@ export type Changes = Map<number, { data: Uint8Array; what: string }>;
 
 export function writeThroughJournal(disk: Disk, changes: Changes) {
   const list = [...changes];
-  const header = new Uint8Array(BLOCK_SIZE);
-  header.set([HEADER, list.length, ...list.map(([block]) => block)]);
+  const number = decodeNumbers(disk.read(JOURNAL_START), 3)[2];
+  const header = encodeNumbers([HEADER, list.length, number, ...list.map(([block]) => block)]);
 
   disk.write(JOURNAL_START, header, 'journal header');
   list.forEach(([, { data, what }], i) => disk.write(JOURNAL_START + 1 + i, data, `journal copy of ${what}`));
@@ -26,23 +26,29 @@ export function writeThroughJournal(disk: Disk, changes: Changes) {
 
   // From here on the change is safe: a crash now is repaired by recover().
   for (const [block, { data, what }] of list) disk.write(block, data, what);
-  disk.write(JOURNAL_START, new Uint8Array(BLOCK_SIZE), 'journal cleared');
+  clear(disk, number);
+}
+
+// The empty journal keeps the number of the next change. Two changes to the same blocks would otherwise have the same
+// header, and the old commit block would still fit when the power goes out right after the new header.
+function clear(disk: Disk, number: number) {
+  disk.write(JOURNAL_START, encodeNumbers([0, 0, (number + 1) & 0xffff]), 'journal cleared');
 }
 
 export type Recovery = 'nothing to do' | 'finished' | 'discarded';
 
 // Runs when the computer starts. It can itself be interrupted: running it again gives the same result.
 export function recover(disk: Disk): Recovery {
-  const header = disk.read(JOURNAL_START);
+  const header = decodeNumbers(disk.read(JOURNAL_START), 3 + MAX_JOURNALED);
   const count = header[1];
   if (header[0] !== HEADER || count > MAX_JOURNALED) return 'nothing to do';
 
   const saved = disk.read(JOURNAL_START + 1 + count);
   const committed = commitBlock(disk, count).every((byte, i) => byte === saved[i]);
   if (committed) {
-    for (let i = 0; i < count; i++) disk.write(header[2 + i], disk.read(JOURNAL_START + 1 + i), 'recovered from the journal');
+    for (let i = 0; i < count; i++) disk.write(header[3 + i], disk.read(JOURNAL_START + 1 + i), 'recovered from the journal');
   }
-  disk.write(JOURNAL_START, new Uint8Array(BLOCK_SIZE), 'journal cleared');
+  clear(disk, header[2]);
   return committed ? 'finished' : 'discarded';
 }
 

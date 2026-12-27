@@ -1,6 +1,6 @@
-// A tiny disk: 128 blocks of 64 bytes. The only thing it can do is read or write one whole block.
-export const BLOCK_SIZE = 64;
-export const BLOCK_COUNT = 128;
+// A 2 MB disk: 2,048 blocks of 1 KB. The only thing it can do is read or write one whole block.
+export const BLOCK_SIZE = 1024;
+export const BLOCK_COUNT = 2048;
 
 export class PowerCut extends Error {
   constructor() {
@@ -14,10 +14,15 @@ export interface Write {
 }
 
 export class Disk {
-  private bytes = new Uint8Array(BLOCK_SIZE * BLOCK_COUNT);
+  readonly bytes: Uint8Array;
   private writesLeft = Infinity;
   isOff = false;
   log: Write[] = []; // every write since the log was last cleared, oldest first
+
+  constructor(saved?: Uint8Array) {
+    this.bytes = new Uint8Array(BLOCK_SIZE * BLOCK_COUNT);
+    if (saved) this.bytes.set(saved.subarray(0, this.bytes.length));
+  }
 
   read(block: number): Uint8Array {
     return this.bytes.slice(block * BLOCK_SIZE, (block + 1) * BLOCK_SIZE);
@@ -39,18 +44,12 @@ export class Disk {
     this.writesLeft = writes;
   }
 
-  get powerCutPlanned(): number | null {
-    return this.writesLeft === Infinity ? null : this.writesLeft;
-  }
-
   powerOn() {
     this.isOff = false;
     this.writesLeft = Infinity;
   }
 
   copy(): Disk {
-    const other = new Disk();
-    other.bytes.set(this.bytes);
-    return other;
+    return new Disk(this.bytes);
   }
 }
