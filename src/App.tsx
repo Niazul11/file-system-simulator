@@ -1,147 +1,534 @@
-import { useRef, useState } from 'react';
-import { Disk, Write } from './fs/disk';
-import { FileSystem } from './fs/file-system';
-import { mapBlocks } from './fs/block-map';
-import { DATA_START } from './fs/layout';
-import { Line, Shell } from './shell';
-import Terminal from './ui/Terminal';
-import DiskMap from './ui/DiskMap';
-import BlockDetails from './ui/BlockDetails';
+import {
+  ArrowLeft, ArrowRight, ArrowUp, CircleHelp, ClipboardPaste, Copy, Download, FilePlus, FileText, FolderPlus, HardDrive, House, Image, LayoutGrid,
+  List, Monitor, Pencil, Scissors, Search, Trash2, Upload, type LucideIcon,
+} from 'lucide-react';
+import { Fragment, useCallback, useEffect, useRef, useState, type DragEvent, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react';
+import { download, listItems, searchItems, sizeLabel, type Item } from './files';
+import { BLOCK_SIZE } from './fs/disk';
+import { FsError, splitPath } from './fs/file-system';
+import { quote } from './shell/parse';
+import { baseName, HOME, join, parentOf, TRASH } from './shell/paths';
+import type { Shell } from './shell/shell';
+import { FileWindow, Help, Properties, Question } from './ui/Dialogs';
+import { DRAG_TYPE, Files, type Draft } from './ui/Files';
+import { Menu, type MenuEntry } from './ui/Menu';
+import { Terminal, type Size } from './ui/Terminal';
+import { useComputer } from './useComputer';
 
-const DEMOS = [
-  {
-    name: 'Power cut with the journal',
-    commands: ['echo "first version" > note.txt', 'crash 6', 'echo "second version" > note.txt', 'reboot', 'cat note.txt', 'fsck'],
-  },
-  {
-    name: 'Power cut without it',
-    commands: ['echo "first version" > note.txt', 'journal off', 'crash 2', 'rm note.txt', 'reboot', 'ls', 'fsck'],
-  },
-  { name: 'A file that needs an indirect block', commands: ['mkdir photos', 'fill photos/trip.jpg 900', 'stat photos/trip.jpg'] },
+const TRASHED = `${TRASH}/files`;
+const PLACES: [string, string, LucideIcon][] = [
+  ['Home', HOME, House],
+  ['Desktop', `${HOME}/Desktop`, Monitor],
+  ['Documents', `${HOME}/Documents`, FileText],
+  ['Downloads', `${HOME}/Downloads`, Download],
+  ['Pictures', `${HOME}/Pictures`, Image],
+  ['Trash', TRASHED, Trash2],
+  ['Computer', '/', HardDrive],
 ];
 
-const WELCOME: Line = { text: 'A new 8 KB disk is ready. Type help to see the commands.', kind: 'note' };
-
-function newShell() {
-  const disk = new Disk();
-  FileSystem.format(disk);
-  return new Shell(disk);
-}
-
-interface Change {
-  command: string;
-  writes: Write[];
-  id: number;
+// Small choices that are kept for the next visit
+function useSaved<T>(key: string, first: T) {
+  const [value, setValue] = useState<T>(() => {
+    try {
+      return (JSON.parse(localStorage.getItem(key) ?? 'null') as T | null) ?? first;
+    } catch {
+      return first;
+    }
+  });
+  useEffect(() => {
+    try {
+      localStorage.setItem(key, JSON.stringify(value));
+    } catch {
+      // The page also works without saving them
+    }
+  }, [key, value]);
+  return [value, setValue] as const;
 }
 
 export default function App() {
-  // The shell and its disk change in place. Every command also changes "lines", which draws the page again.
-  const [shell, setShell] = useState(newShell);
-  const [lines, setLines] = useState<Line[]>([WELCOME]);
-  const [change, setChange] = useState<Change | null>(null);
-  const [selected, setSelected] = useState(DATA_START);
-  const changes = useRef(0);
+  const computer = useComputer();
+  if (!computer.shell) return <p className="starting">Starting…</p>;
+  return <Desktop key={computer.boots} {...computer} shell={computer.shell} />;
+}
 
-  function run(commands: string[], on: Shell, before: Line[]) {
-    let next = before;
-    for (const command of commands) {
-      if (command.trim() === 'clear') {
-        next = [];
-        continue;
-      }
-      next = [...next, ...on.run(command)];
-      // Keep showing the last change while commands that only read are typed.
-      const writes = on.fs.disk.log;
-      if (writes.length > 0) setChange({ command, writes, id: ++changes.current });
+type Window = { kind: 'help' } | { kind: 'properties'; item: Item } | { kind: 'question'; title: string; text: string; yes: string; run: () => void };
+
+function Desktop({ shell, lines, run, print, changed, reset, opened, close }: ReturnType<typeof useComputer> & { shell: Shell }) {
+  const { cwd, fs } = shell;
+  const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
+  const [cursor, setCursor] = useState<string | null>(null);
+  const [query, setQuery] = useState('');
+  const [draft, setDraft] = useState<Draft | null>(null);
+  const [renaming, setRenaming] = useState<string | null>(null);
+  const [clipboard, setClipboard] = useState<{ paths: string[]; cut: boolean } | null>(null);
+  const [menu, setMenu] = useState<{ at: { x: number; y: number }; entries: MenuEntry[] } | null>(null);
+  const [window_, setWindow] = useState<Window | null>(null);
+  const [message, setMessage] = useState<{ text: string; bad: boolean } | null>(null);
+  const [view, setView] = useSaved<'grid' | 'list'>('view', 'grid');
+  const [hidden, setHidden] = useSaved('hidden', false);
+  const [size, setSize] = useSaved<Size>('terminal', 'normal');
+  const [height, setHeight] = useSaved('terminal-height', innerWidth < 736 ? 180 : Math.round(Math.min(260, innerHeight * 0.32)));
+  const input = useRef<HTMLInputElement>(null);
+  const search = useRef<HTMLInputElement>(null);
+  const upload = useRef<HTMLInputElement>(null);
+  const main = useRef<HTMLElement>(null);
+
+  const inTrash = cwd === TRASHED;
+  let items: Item[] = [];
+  let problem = '';
+  try {
+    items = query.trim() ? searchItems(shell, query, hidden) : listItems(shell, hidden);
+  } catch (error) {
+    problem = error instanceof FsError ? error.reason : 'This folder cannot be shown';
+  }
+  const chosen = items.filter((item) => selected.has(item.path));
+
+  // ---------- places visited, for back and forward. A cd in the terminal counts too.
+
+  const visits = useRef({ list: [cwd], at: 0 });
+  useEffect(() => {
+    const { list, at } = visits.current;
+    if (list[at] !== cwd) visits.current = { list: [...list.slice(0, at + 1), cwd], at: at + 1 };
+    setQuery('');
+    setSelected(new Set());
+    setCursor(null);
+    setDraft(null);
+    setRenaming(null);
+  }, [cwd]);
+
+  useEffect(() => {
+    if (!message) return;
+    const timer = window.setTimeout(() => setMessage(null), message.bad ? 7000 : 4000);
+    return () => window.clearTimeout(timer);
+  }, [message]);
+
+  // ---------- actions. All of them are Linux commands.
+
+  const act = (line: string, done?: string) => {
+    const errors = run(line, true);
+    if (errors) setMessage({ text: errors.split('\n')[0], bad: true });
+    else setMessage(done ? { text: done, bad: false } : null);
+    return !errors;
+  };
+  // Short names for things in the current folder, ~/… for the rest of the home folder.
+  const nameOf = (path: string) => {
+    if (parentOf(path) === cwd) return quote(baseName(path));
+    if (path === HOME) return '~';
+    return path.startsWith(`${HOME}/`) ? `~/${quote(path.slice(HOME.length + 1))}` : quote(path);
+  };
+  const count = (paths: string[]) => (paths.length === 1 ? `"${baseName(paths[0])}"` : `${paths.length} items`);
+
+  const select = useCallback((paths: string[], to: string | null = null) => {
+    setSelected(new Set(paths));
+    setCursor(to);
+  }, []);
+
+  const goTo = (path: string) => {
+    if (path === TRASHED && !fs.exists(TRASHED)) shell.makeParents(TRASHED);
+    if (path === cwd) return setQuery('');
+    act(`cd ${path === parentOf(cwd) && path !== HOME ? '..' : nameOf(path)}`);
+  };
+  const goBack = (steps: number) => {
+    const { list, at } = visits.current;
+    const next = at + steps;
+    if (next < 0 || next >= list.length) return;
+    visits.current = { list, at: next };
+    if (!act(`cd ${nameOf(list[next])}`)) visits.current = { list, at };
+  };
+  const open = (item: Item) => (item.info.type === 'directory' ? goTo(item.path) : void act(`xdg-open ${nameOf(item.path)}`));
+
+  const startNew = (kind: Draft) => {
+    setQuery('');
+    select([]);
+    setDraft(kind);
+  };
+  const nameNew = (name: string | null) => {
+    const kind = draft;
+    setDraft(null);
+    main.current?.focus();
+    if (!name || !kind) return;
+    if (name.includes('/')) return setMessage({ text: 'A name cannot contain /', bad: true });
+    if (kind === 'file' && fs.exists(join(cwd, name))) return setMessage({ text: `"${name}" already exists here`, bad: true });
+    if (act(`${kind === 'folder' ? 'mkdir' : 'touch'} ${quote(name)}`)) select([join(cwd, name)], join(cwd, name));
+  };
+  const rename = (item: Item, name: string | null) => {
+    setRenaming(null);
+    main.current?.focus();
+    if (!name || name === baseName(item.path) || name === item.name) return;
+    const folder = parentOf(item.path);
+    if (name.includes('/')) return setMessage({ text: 'A name cannot contain /', bad: true });
+    if (fs.exists(join(folder, name))) return setMessage({ text: `"${name}" already exists here`, bad: true });
+    if (act(`mv ${nameOf(item.path)} ${nameOf(join(folder, name))}`)) select([join(folder, name)], join(folder, name));
+  };
+
+  // Copies or moves into a folder. A name that is taken there gets a number instead of replacing anything.
+  const bring = (command: 'cp -r' | 'mv', paths: string[], folder: string) => {
+    const moving = command === 'mv';
+    const list = moving ? paths.filter((path) => parentOf(path) !== folder && path !== folder) : paths;
+    if (list.length === 0) return;
+    const taken = new Set<string>();
+    const plain: string[] = [];
+    const numbered: string[] = [];
+    const here = folder === cwd;
+    for (const path of list) {
+      const name = baseName(path);
+      if (fs.exists(join(folder, name)) || taken.has(name)) {
+        const free = shell.freeName(folder, name);
+        numbered.push(`${command} ${nameOf(path)} ${here ? quote(free) : nameOf(join(folder, free))}`);
+      } else plain.push(nameOf(path));
+      taken.add(name);
     }
-    setLines(next);
-  }
+    const first = plain.length > 0 ? [`${command} ${plain.join(' ')} ${here ? '.' : nameOf(folder)}`] : [];
+    act([...first, ...numbered].join(' && '), `${moving ? 'Moved' : 'Copied'} ${count(list)}`);
+    select([]);
+  };
+  const keep = (cut: boolean) => {
+    if (chosen.length === 0) return;
+    const paths = chosen.map((item) => item.path);
+    setClipboard({ paths, cut });
+    setMessage({ text: `${count(paths)} ready to paste`, bad: false });
+  };
+  const paste = () => {
+    const paths = clipboard?.paths.filter((path) => fs.exists(path)) ?? [];
+    if (!clipboard || paths.length === 0) return setMessage({ text: 'Nothing to paste', bad: false });
+    bring(clipboard.cut ? 'mv' : 'cp -r', paths, cwd);
+    if (clipboard.cut) setClipboard(null);
+  };
 
-  function startAgain(commands: string[] = []) {
-    const fresh = newShell();
-    setShell(fresh);
-    setChange(null);
-    setSelected(DATA_START);
-    run(commands, fresh, [WELCOME]);
-  }
+  const remove = (forEver: boolean) => {
+    if (chosen.length === 0) return;
+    const paths = chosen.map((item) => item.path);
+    const names = paths.map(nameOf).join(' ');
+    if (!forEver && !inTrash) {
+      if (act(`gio trash ${names}`, `Moved ${count(paths)} to the trash`)) select([]);
+      return;
+    }
+    const notes = inTrash ? paths.map((path) => quote(`../info/${baseName(path)}.trashinfo`)) : [];
+    setWindow({
+      kind: 'question', title: 'Delete for ever?', text: `${count(paths)} cannot be brought back.`, yes: 'Delete',
+      run: () => act(`rm -rf ${[names, ...notes].join(' ')}`, `Deleted ${count(paths)}`) && select([]),
+    });
+  };
+  const restore = () => {
+    const paths = chosen.map((item) => item.path);
+    act(`gio trash --restore ${paths.map((path) => quote(`trash:///${baseName(path)}`)).join(' ')}`, `Put back ${count(paths)}`);
+  };
+  const emptyTrash = () =>
+    setWindow({
+      kind: 'question', title: 'Empty the trash?', text: 'Everything in it is deleted for ever.', yes: 'Empty the trash',
+      run: () => act('gio trash --empty', 'The trash is empty'),
+    });
 
-  const { fs } = shell;
-  const blocks = mapBlocks(fs);
+  const addFiles = async (files: FileList, folder = cwd) => {
+    for (const file of [...files]) {
+      try {
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        const name = shell.freeName(folder, file.name);
+        fs.writeFile(join(folder, name), bytes);
+        print({ kind: 'note', text: `Added ${name} from your computer (${sizeLabel(bytes.length)})` });
+        setMessage({ text: `Added "${name}"`, bad: false });
+      } catch (error) {
+        const reason = error instanceof FsError ? error.reason : 'it could not be read';
+        setMessage({ text: `${file.name}: ${reason}${reason === 'File too large' ? '. The limit is 524 KB' : ''}`, bad: true });
+      }
+    }
+    changed();
+  };
+
+  // ---------- menu and keyboard
+
+  const showMenu = (at: { x: number; y: number }, item: Item | null) => {
+    const one = item && (selected.size <= 1 || !selected.has(item.path));
+    const entries: MenuEntry[] = !item
+      ? inTrash
+        ? [{ name: 'Empty the trash', run: emptyTrash, off: items.length === 0 }]
+        : [
+            { name: 'New folder', keys: 'F7', run: () => startNew('folder') },
+            { name: 'New file', keys: 'F8', run: () => startNew('file') },
+            '-',
+            { name: 'Paste', keys: 'Ctrl+V', run: () => later.current.paste(), off: !clipboard },
+            { name: 'Add files from your computer', run: () => upload.current?.click() },
+            '-',
+            { name: hidden ? 'Hide hidden files' : 'Show hidden files', keys: 'Ctrl+H', run: () => setHidden(!hidden) },
+          ]
+      : inTrash
+        ? [
+            { name: 'Put back', run: () => later.current.restore() },
+            { name: 'Delete for ever', keys: 'Del', run: () => later.current.remove(true) },
+          ]
+        : [
+            { name: 'Open', keys: 'Enter', run: () => open(item) },
+            '-',
+            { name: 'Cut', keys: 'Ctrl+X', run: () => later.current.keep(true) },
+            { name: 'Copy', keys: 'Ctrl+C', run: () => later.current.keep(false) },
+            { name: 'Rename', keys: 'F2', run: () => setRenaming(item.path), off: !one },
+            { name: 'Move to the trash', keys: 'Del', run: () => later.current.remove(false) },
+            '-',
+            { name: 'Download', run: () => download(baseName(item.path), fs.readFile(item.path)), off: !one || item.info.type === 'directory' },
+            { name: 'Properties', keys: 'Alt+Enter', run: () => setWindow({ kind: 'properties', item }), off: !one },
+          ];
+    setMenu({ at, entries });
+  };
+  // The menu is built before the click has selected its file, so it uses the actions of the next drawing.
+  const later = useRef({ paste, restore, remove, keep });
+  later.current = { paste, restore, remove, keep };
+
+  const moveCursor = (key: string, extend: boolean) => {
+    if (items.length === 0) return;
+    const at = items.findIndex((item) => item.path === cursor);
+    const boxes = [...document.querySelectorAll<HTMLElement>('[data-path]')];
+    const top = boxes[0]?.offsetTop;
+    const perRow = view === 'list' ? 1 : Math.max(1, boxes.findIndex((box) => box.offsetTop !== top) === -1 ? boxes.length : boxes.findIndex((box) => box.offsetTop !== top));
+    const step = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -perRow, ArrowDown: perRow }[key];
+    let next = at === -1 ? 0 : at + (step ?? 0);
+    if (key === 'Home') next = 0;
+    if (key === 'End') next = items.length - 1;
+    if (next < 0 || next >= items.length) next = at;
+    const path = items[next].path;
+    select(extend ? [...selected, path] : [path], path);
+  };
+
+  const typed = useRef({ text: '', at: 0 });
+  const jumpToName = (letter: string) => {
+    const now = Date.now();
+    const starting = (text: string) => items.find((item) => item.name.toLowerCase().startsWith(text.toLowerCase()));
+    const longer = typed.current.text + letter;
+    const text = now - typed.current.at < 800 && starting(longer) ? longer : letter;
+    typed.current = { text, at: now };
+    const hit = starting(text);
+    if (hit) select([hit.path], hit.path);
+  };
+
+  const onKey = (event: globalThis.KeyboardEvent) => {
+    const control = event.ctrlKey || event.metaKey;
+    if (event.defaultPrevented || window_ || opened || menu) return;
+    if (control && event.key === '`') {
+      event.preventDefault();
+      if (document.activeElement === input.current) return main.current?.focus();
+      if (size === 'closed') setSize('normal');
+      return void window.setTimeout(() => input.current?.focus());
+    }
+    const focus = document.activeElement;
+    if (focus instanceof HTMLInputElement || focus instanceof HTMLTextAreaElement) return;
+    const onButton = focus instanceof HTMLButtonElement || focus instanceof HTMLAnchorElement;
+    if (size === 'full') return;
+
+    const one = chosen.length === 1 ? chosen[0] : undefined;
+    const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
+    if (control && !event.shiftKey && !event.altKey) {
+      const action = {
+        a: () => select(items.map((item) => item.path), cursor), c: () => keep(false), x: () => keep(true), v: paste,
+        f: () => search.current?.focus(), h: () => setHidden(!hidden),
+      }[key];
+      // Copying marked text, for example from the terminal, stays possible.
+      if (!action || (key === 'c' && window.getSelection()?.toString())) return;
+      action();
+    } else if (event.altKey) {
+      if (key === 'ArrowLeft') goBack(-1);
+      else if (key === 'ArrowRight') goBack(1);
+      else if (key === 'ArrowUp') goTo(parentOf(cwd));
+      else if (key === 'Enter' && one) setWindow({ kind: 'properties', item: one });
+      else return;
+    } else if (key === 'F2' && one && !inTrash) setRenaming(one.path);
+    else if (key === 'F7' && !inTrash) startNew('folder');
+    else if (key === 'F8' && !inTrash) startNew('file');
+    else if (key === 'Delete') remove(event.shiftKey);
+    else if (key === 'Backspace') goTo(parentOf(cwd));
+    else if (key === 'Escape') select([]);
+    else if (key === 'Enter' && one && !onButton) open(one);
+    else if (/^(Arrow|Home$|End$)/.test(key)) moveCursor(key, event.shiftKey);
+    else if (event.key.length === 1 && event.key !== ' ' && !control) jumpToName(event.key);
+    else return;
+    event.preventDefault();
+  };
+  const listener = useRef(onKey);
+  listener.current = onKey;
+  useEffect(() => {
+    const listen = (event: globalThis.KeyboardEvent) => listener.current(event);
+    window.addEventListener('keydown', listen);
+    return () => window.removeEventListener('keydown', listen);
+  }, []);
+
+  // ---------- the bar between the terminal and the files
+
+  const limit = (value: number) => Math.round(Math.max(90, Math.min(value, window.innerHeight - 200)));
+  const pullBar = (event: PointerEvent<HTMLDivElement>) => {
+    const bar = event.currentTarget;
+    const start = { y: event.clientY, height: size === 'closed' ? 40 : height };
+    bar.setPointerCapture(event.pointerId);
+    const pull = (e: globalThis.PointerEvent) => {
+      const next = start.height + e.clientY - start.y;
+      setSize(next < 70 ? 'closed' : 'normal');
+      if (next >= 70) setHeight(limit(next));
+    };
+    const stop = () => {
+      bar.removeEventListener('pointermove', pull);
+      bar.removeEventListener('pointerup', stop);
+      bar.removeEventListener('pointercancel', stop);
+    };
+    bar.addEventListener('pointermove', pull);
+    bar.addEventListener('pointerup', stop);
+    bar.addEventListener('pointercancel', stop);
+  };
+  const barKey = (event: KeyboardEvent) => {
+    const step = { ArrowUp: -24, ArrowDown: 24 }[event.key];
+    if (!step) return;
+    event.preventDefault();
+    event.stopPropagation();
+    setSize('normal');
+    setHeight(limit(height + step));
+  };
+
+  // ---------- drawing
+
   const usage = fs.usage();
-  const planned = fs.disk.powerCutPlanned;
+  const used = usage.usedBlocks / usage.totalBlocks;
+  const { list, at } = visits.current;
+  const crumbs = cwd === HOME || cwd.startsWith(`${HOME}/`)
+    ? [{ name: 'Home', path: HOME }, ...splitPath(cwd.slice(HOME.length)).map((name, i, all) => ({ name, path: join(HOME, all.slice(0, i + 1).join('/')) }))]
+    : [{ name: 'Computer', path: '/' }, ...splitPath(cwd).map((name, i, all) => ({ name, path: `/${all.slice(0, i + 1).join('/')}` }))];
+  const shownCrumbs = inTrash ? [{ name: 'Trash', path: TRASHED }] : crumbs;
+
+  const dropOn = (folder: string) => ({
+    onDragOver: (event: DragEvent) => event.preventDefault(),
+    onDrop: (event: DragEvent) => {
+      event.preventDefault();
+      const paths = event.dataTransfer.getData(DRAG_TYPE);
+      if (!paths) return void addFiles(event.dataTransfer.files, folder);
+      if (folder === TRASHED) act(`gio trash ${(JSON.parse(paths) as string[]).map(nameOf).join(' ')}`, 'Moved to the trash');
+      else bring('mv', JSON.parse(paths) as string[], folder);
+    },
+  });
+  const tool = (label: string, icon: ReactNode, action: () => void, off = false, text = false) => (
+    <button type="button" onClick={action} disabled={off} aria-label={label} title={label} className={text ? 'has-text' : undefined}>
+      {icon}
+      {text && <span>{label}</span>}
+    </button>
+  );
+
+  const total = chosen.reduce((sum, item) => sum + (item.info.type === 'file' ? item.info.size : 0), 0);
+  const summary =
+    chosen.length > 0
+      ? `${chosen.length} of ${items.length} selected${total > 0 ? `, ${sizeLabel(total)}` : ''}`
+      : `${items.length} ${items.length === 1 ? 'item' : 'items'}`;
 
   return (
-    <div className="page">
-      <header>
-        <div>
-          <h1>File System Simulator</h1>
-          <p>Create files in the terminal, watch every block they use, and cut the power to see what the journal is for.</p>
-        </div>
-        <a href="https://github.com/Niazul11/file-system-simulator">Code on GitHub</a>
-      </header>
-
-      <main>
-        <section className="left" aria-label="Terminal">
-          <div className="demos">
-            {DEMOS.map((demo) => (
-              <button key={demo.name} onClick={() => startAgain(demo.commands)}>
-                {demo.name}
-              </button>
-            ))}
-            <button className="quiet" onClick={() => startAgain()}>
-              New disk
-            </button>
-          </div>
-          <Terminal lines={lines} cwd={shell.cwd} onRun={(command) => run([command], shell, lines)} complete={(input) => shell.complete(input)} />
-
-          <section>
-            <h2>Writes of the last change</h2>
-            {change ? (
-              <>
-                <p className="command-name">{change.command}</p>
-                <ol className="writes">
-                  {change.writes.map((write, i) => (
-                    <li key={i}>
-                      <button onClick={() => setSelected(write.block)}>
-                        <span>{write.what}</span> <span>block {write.block}</span>
-                      </button>
-                    </li>
+    <div className={`desktop terminal-${size}`}>
+      <Terminal
+        shell={shell} lines={lines} run={(line) => run(line)} print={print} clear={() => shell.clear()} size={size} setSize={setSize} height={limit(height)}
+        inputRef={input}
+      />
+      {size !== 'full' && (
+        <>
+          <div
+            className="bar" role="separator" tabIndex={0} aria-orientation="horizontal" aria-label="Size of the terminal" aria-valuenow={size === 'closed' ? 0 : height}
+            aria-valuemin={0} aria-valuemax={innerHeight - 200} onPointerDown={pullBar} onKeyDown={barKey} onDoubleClick={() => setSize(size === 'closed' ? 'normal' : 'closed')}
+          />
+          <div className="manager">
+            <nav aria-label="Places">
+              {PLACES.map(([name, path, Icon]) => (
+                <button key={path} type="button" aria-current={cwd === path ? 'page' : undefined} onClick={() => goTo(path)} {...dropOn(path)}>
+                  <Icon size={18} aria-hidden />
+                  {name}
+                </button>
+              ))}
+              <div className="disk">
+                <meter value={used} max={1} aria-label="Space used on the disk" />
+                {sizeLabel(usage.usedBlocks * BLOCK_SIZE)} of {sizeLabel(usage.totalBlocks * BLOCK_SIZE)} used
+              </div>
+            </nav>
+            <main ref={main} tabIndex={-1} aria-label="Files">
+              <div className="path-row">
+                {tool('Back', <ArrowLeft size={19} />, () => goBack(-1), at === 0)}
+                {tool('Forward', <ArrowRight size={19} />, () => goBack(1), at >= list.length - 1)}
+                {tool('One folder up', <ArrowUp size={19} />, () => goTo(parentOf(cwd)), cwd === '/')}
+                <ol aria-label="Current folder">
+                  {shownCrumbs.map((crumb, i) => (
+                    <Fragment key={crumb.path}>
+                      <li>
+                        <button type="button" onClick={() => goTo(crumb.path)} aria-current={i === shownCrumbs.length - 1 ? 'location' : undefined} {...dropOn(crumb.path)}>
+                          {crumb.name}
+                        </button>
+                      </li>
+                    </Fragment>
                   ))}
                 </ol>
-              </>
-            ) : (
-              <p>Nothing has been written yet. Try: echo hello &gt; a.txt</p>
-            )}
-          </section>
-        </section>
+                <label className="search">
+                  <Search size={17} aria-hidden />
+                  <input
+                    ref={search} type="search" value={query} placeholder="Search this folder" aria-label="Search this folder"
+                    onChange={(event) => setQuery(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Escape') setQuery('');
+                      if (event.key === 'Escape' || event.key === 'Enter' || event.key === 'ArrowDown') {
+                        main.current?.focus();
+                        if (event.key !== 'Escape' && items[0]) select([items[0].path], items[0].path);
+                        event.preventDefault();
+                      }
+                    }}
+                  />
+                </label>
+              </div>
+              <div className="tools" role="toolbar" aria-label="Actions">
+                {inTrash ? (
+                  <>
+                    {tool('Put back', <ArrowUp size={18} />, restore, chosen.length === 0, true)}
+                    {tool('Empty the trash', <Trash2 size={18} />, emptyTrash, items.length === 0, true)}
+                  </>
+                ) : (
+                  <>
+                    {tool('New folder', <FolderPlus size={18} />, () => startNew('folder'), false, true)}
+                    {tool('New file', <FilePlus size={18} />, () => startNew('file'), false, true)}
+                    <i />
+                    {tool('Cut', <Scissors size={18} />, () => keep(true), chosen.length === 0)}
+                    {tool('Copy', <Copy size={18} />, () => keep(false), chosen.length === 0)}
+                    {tool('Paste', <ClipboardPaste size={18} />, paste, !clipboard)}
+                    {tool('Rename', <Pencil size={18} />, () => setRenaming(chosen[0].path), chosen.length !== 1)}
+                    {tool('Move to the trash', <Trash2 size={18} />, () => remove(false), chosen.length === 0)}
+                    <i />
+                    {tool('Add files from your computer', <Upload size={18} />, () => upload.current?.click())}
+                  </>
+                )}
+                <span />
+                {tool(view === 'grid' ? 'Show as a list' : 'Show as icons', view === 'grid' ? <List size={19} /> : <LayoutGrid size={18} />, () => setView(view === 'grid' ? 'list' : 'grid'))}
+                {tool('Help', <CircleHelp size={18} />, () => setWindow({ kind: 'help' }))}
+              </div>
+              <Files
+                shell={shell} items={items} view={view} selected={selected} cursor={cursor} cut={new Set(clipboard?.cut ? clipboard.paths : [])} draft={draft}
+                renaming={renaming} select={select} open={open} menu={showMenu} nameNew={nameNew} rename={rename} addFiles={addFiles}
+                move={(paths, folder) => bring('mv', paths, folder)}
+                emptyText={problem || (query ? `Nothing here has "${query.trim()}" in its name` : inTrash ? 'The trash is empty' : 'This folder is empty. Right-click to make something.')}
+              />
+              <footer>
+                <span>{summary}</span>
+                <span role="status" className={message?.bad ? 'is-bad' : undefined}>
+                  {message?.text}
+                </span>
+              </footer>
+            </main>
+          </div>
+        </>
+      )}
 
-        <section className="right" aria-label="Disk">
-          <dl className="status">
-            <div>
-              <dt>Power</dt>
-              <dd className={fs.disk.isOff ? 'bad' : ''}>{fs.disk.isOff ? 'Off' : planned === null ? 'On' : `Cut after ${planned} writes`}</dd>
-            </div>
-            <div>
-              <dt>Journal</dt>
-              <dd className={fs.useJournal ? '' : 'bad'}>{fs.useJournal ? 'On' : 'Off'}</dd>
-            </div>
-            <div>
-              <dt>Data blocks</dt>
-              <dd>
-                {usage.usedBlocks} of {usage.totalBlocks}
-              </dd>
-            </div>
-            <div>
-              <dt>Inodes</dt>
-              <dd>
-                {usage.usedInodes} of {usage.totalInodes}
-              </dd>
-            </div>
-          </dl>
-          <DiskMap blocks={blocks} writes={change?.writes ?? []} changeId={change?.id ?? 0} selected={selected} onSelect={setSelected} />
-          <BlockDetails block={selected} info={blocks[selected]} data={fs.disk.read(selected)} />
-        </section>
-      </main>
+      <input ref={upload} type="file" multiple hidden onChange={(event) => { if (event.target.files) void addFiles(event.target.files); event.target.value = ''; }} />
+      {menu && <Menu {...menu} close={() => { setMenu(null); main.current?.focus(); }} />}
+      {opened && <FileWindow key={opened} shell={shell} path={opened} close={close} saved={changed} />}
+      {window_?.kind === 'help' && (
+        <Help
+          close={() => setWindow(null)}
+          reset={() => setWindow({ kind: 'question', title: 'Start with a new disk?', text: 'All files you made here are deleted.', yes: 'Start again', run: reset })}
+        />
+      )}
+      {window_?.kind === 'properties' && fs.exists(window_.item.path) && <Properties shell={shell} item={window_.item} run={(command) => act(`${command} ${nameOf(window_.item.path)}`)} close={() => setWindow(null)} />}
+      {window_?.kind === 'question' && (
+        <Question
+          {...window_}
+          answer={(yes) => {
+            setWindow(null);
+            if (yes) window_.run();
+          }}
+        />
+      )}
     </div>
   );
 }
