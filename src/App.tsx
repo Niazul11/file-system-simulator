@@ -1,6 +1,6 @@
 import {
   ArrowLeft, ArrowRight, ArrowUp, CircleHelp, ClipboardPaste, Copy, Download, FilePlus, FileText, FolderPlus, HardDrive, House, Image, LayoutGrid,
-  List, Monitor, Pencil, Scissors, Search, Trash2, Upload, type LucideIcon,
+  List, Monitor, Moon, Palette, PanelRight, Pencil, Plus, Scissors, Search, Sun, Trash2, Undo2, Upload, X, type LucideIcon,
 } from 'lucide-react';
 import { Fragment, useCallback, useEffect, useRef, useState, type DragEvent, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react';
 import { download, listItems, searchItems, sizeLabel, type Item } from './files';
@@ -11,6 +11,8 @@ import { baseName, HOME, join, parentOf, TRASH } from './shell/paths';
 import type { Shell } from './shell/shell';
 import { FileWindow, Help, Properties, Question } from './ui/Dialogs';
 import { DRAG_TYPE, Files, type Draft } from './ui/Files';
+import { Colours, type Colour } from './ui/Colours';
+import { Details } from './ui/Details';
 import { Menu, type MenuEntry } from './ui/Menu';
 import { Terminal, type Size } from './ui/Terminal';
 import { useComputer } from './useComputer';
@@ -51,9 +53,16 @@ export default function App() {
   return <Desktop key={computer.boots} {...computer} shell={computer.shell} />;
 }
 
+interface Tab {
+  id: number;
+  visits: { list: string[]; at: number }; // places visited, for back and forward
+}
+
+const nameOfPlace = (path: string) => (PLACES.find((place) => place[1] === path)?.[0] ?? baseName(path));
+
 type Window = { kind: 'help' } | { kind: 'properties'; item: Item } | { kind: 'question'; title: string; text: string; yes: string; run: () => void };
 
-function Desktop({ shell, lines, run, print, changed, reset, opened, close }: ReturnType<typeof useComputer> & { shell: Shell }) {
+function Desktop({ shell, lines, run, print, changed, undo, canUndo, reset, opened, close }: ReturnType<typeof useComputer> & { shell: Shell }) {
   const { cwd, fs } = shell;
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
   const [cursor, setCursor] = useState<string | null>(null);
@@ -68,6 +77,12 @@ function Desktop({ shell, lines, run, print, changed, reset, opened, close }: Re
   const [hidden, setHidden] = useSaved('hidden', false);
   const [size, setSize] = useSaved<Size>('terminal', 'normal');
   const [height, setHeight] = useSaved('terminal-height', innerWidth < 736 ? 180 : Math.round(Math.min(260, innerHeight * 0.32)));
+  const [details, setDetails] = useSaved('details', true);
+  const [theme, setTheme] = useSaved<'light' | 'dark' | null>('files-theme', null); // null follows the computer
+  const [colour, setColour] = useSaved<Colour>('files-colour', 'orange');
+  const [colours, setColours] = useState<HTMLElement | null>(null); // the button, while its panel is open
+  const closeColours = useCallback(() => setColours(null), []);
+  const [pulling, setPulling] = useState(false);
   const input = useRef<HTMLInputElement>(null);
   const search = useRef<HTMLInputElement>(null);
   const upload = useRef<HTMLInputElement>(null);
@@ -83,18 +98,42 @@ function Desktop({ shell, lines, run, print, changed, reset, opened, close }: Re
   }
   const chosen = items.filter((item) => selected.has(item.path));
 
-  // ---------- places visited, for back and forward. A cd in the terminal counts too.
+  // ---------- light or dark
 
-  const visits = useRef({ list: [cwd], at: 0 });
+  const [systemDark, setSystemDark] = useState(() => matchMedia('(prefers-color-scheme: dark)').matches);
   useEffect(() => {
-    const { list, at } = visits.current;
-    if (list[at] !== cwd) visits.current = { list: [...list.slice(0, at + 1), cwd], at: at + 1 };
+    const query = matchMedia('(prefers-color-scheme: dark)');
+    const listen = () => setSystemDark(query.matches);
+    query.addEventListener('change', listen);
+    return () => query.removeEventListener('change', listen);
+  }, []);
+  const dark = theme ? theme === 'dark' : systemDark;
+  useEffect(() => {
+    Object.assign(document.documentElement.dataset, { theme: dark ? 'dark' : 'light', colour });
+  }, [dark, colour]);
+
+  // ---------- tabs. Each one remembers the places visited. A cd in the terminal counts too.
+
+  const [tabs, setTabs] = useState<Tab[]>(() => [{ id: 0, visits: { list: [cwd], at: 0 } }]);
+  const [tabId, setTabId] = useState(0);
+  const nextTab = useRef(1);
+  const { visits } = tabs.find((tab) => tab.id === tabId) ?? tabs[0];
+  const setVisits = (next: Tab['visits'], id = tabId) => setTabs((all) => all.map((tab) => (tab.id === id ? { ...tab, visits: next } : tab)));
+  useEffect(() => {
+    setTabs((all) =>
+      all.map((tab) => {
+        const { list, at } = tab.visits;
+        return tab.id !== tabId || list[at] === cwd ? tab : { ...tab, visits: { list: [...list.slice(0, at + 1), cwd], at: at + 1 } };
+      }),
+    );
+  }, [cwd, tabId]);
+  useEffect(() => {
     setQuery('');
     setSelected(new Set());
     setCursor(null);
     setDraft(null);
     setRenaming(null);
-  }, [cwd]);
+  }, [cwd, tabId]);
 
   useEffect(() => {
     if (!message) return;
@@ -129,11 +168,34 @@ function Desktop({ shell, lines, run, print, changed, reset, opened, close }: Re
     act(`cd ${path === parentOf(cwd) && path !== HOME ? '..' : nameOf(path)}`);
   };
   const goBack = (steps: number) => {
-    const { list, at } = visits.current;
+    const { list, at } = visits;
     const next = at + steps;
     if (next < 0 || next >= list.length) return;
-    visits.current = { list, at: next };
-    if (!act(`cd ${nameOf(list[next])}`)) visits.current = { list, at };
+    if (list[next] === cwd || act(`cd ${nameOf(list[next])}`)) setVisits({ list, at: next });
+  };
+  const showTab = (id: number, path: string) => {
+    // The folder of a tab can be gone. Then the tab goes home.
+    const place = fs.exists(path) ? path : HOME;
+    if (place !== cwd && !act(`cd ${nameOf(place)}`)) return;
+    setTabId(id);
+  };
+  const openTab = (path: string) => {
+    if (path !== cwd && !act(`cd ${nameOf(path)}`)) return;
+    const id = nextTab.current++;
+    setTabs((all) => [...all, { id, visits: { list: [path], at: 0 } }]);
+    setTabId(id);
+  };
+  const closeTab = (id: number) => {
+    const at = tabs.findIndex((tab) => tab.id === id);
+    const beside = tabs[at + 1] ?? tabs[at - 1];
+    if (!beside) return;
+    if (id === tabId) showTab(beside.id, beside.visits.list[beside.visits.at]);
+    setTabs((all) => all.filter((tab) => tab.id !== id));
+  };
+  const takeBack = () => {
+    const name = undo();
+    select([]);
+    setMessage({ text: name ? `Undone: ${name}` : 'Nothing to undo', bad: false });
   };
   const open = (item: Item) => (item.info.type === 'directory' ? goTo(item.path) : void act(`xdg-open ${nameOf(item.path)}`));
 
@@ -232,7 +294,7 @@ function Desktop({ shell, lines, run, print, changed, reset, opened, close }: Re
         setMessage({ text: `${file.name}: ${reason}${reason === 'File too large' ? '. The limit is 524 KB' : ''}`, bad: true });
       }
     }
-    changed();
+    changed(`add ${files.length === 1 ? files[0].name : `${files.length} files`}`);
   };
 
   // ---------- menu and keyboard
@@ -258,6 +320,7 @@ function Desktop({ shell, lines, run, print, changed, reset, opened, close }: Re
           ]
         : [
             { name: 'Open', keys: 'Enter', run: () => open(item) },
+            ...(item.info.type === 'directory' ? [{ name: 'Open in a new tab', run: () => later.current.openTab(item.path) }] : []),
             '-',
             { name: 'Cut', keys: 'Ctrl+X', run: () => later.current.keep(true) },
             { name: 'Copy', keys: 'Ctrl+C', run: () => later.current.keep(false) },
@@ -270,8 +333,8 @@ function Desktop({ shell, lines, run, print, changed, reset, opened, close }: Re
     setMenu({ at, entries });
   };
   // The menu is built before the click has selected its file, so it uses the actions of the next drawing.
-  const later = useRef({ paste, restore, remove, keep });
-  later.current = { paste, restore, remove, keep };
+  const later = useRef({ paste, restore, remove, keep, openTab });
+  later.current = { paste, restore, remove, keep, openTab };
 
   const moveCursor = (key: string, extend: boolean) => {
     if (items.length === 0) return;
@@ -317,7 +380,7 @@ function Desktop({ shell, lines, run, print, changed, reset, opened, close }: Re
     const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
     if (control && !event.shiftKey && !event.altKey) {
       const action = {
-        a: () => select(items.map((item) => item.path), cursor), c: () => keep(false), x: () => keep(true), v: paste,
+        a: () => select(items.map((item) => item.path), cursor), c: () => keep(false), x: () => keep(true), v: paste, z: takeBack,
         f: () => search.current?.focus(), h: () => setHidden(!hidden),
       }[key];
       // Copying marked text, for example from the terminal, stays possible.
@@ -356,12 +419,14 @@ function Desktop({ shell, lines, run, print, changed, reset, opened, close }: Re
     const bar = event.currentTarget;
     const start = { y: event.clientY, height: size === 'closed' ? 40 : height };
     bar.setPointerCapture(event.pointerId);
+    setPulling(true);
     const pull = (e: globalThis.PointerEvent) => {
-      const next = start.height + e.clientY - start.y;
+      const next = start.height - (e.clientY - start.y);
       setSize(next < 70 ? 'closed' : 'normal');
       if (next >= 70) setHeight(limit(next));
     };
     const stop = () => {
+      setPulling(false);
       bar.removeEventListener('pointermove', pull);
       bar.removeEventListener('pointerup', stop);
       bar.removeEventListener('pointercancel', stop);
@@ -371,7 +436,7 @@ function Desktop({ shell, lines, run, print, changed, reset, opened, close }: Re
     bar.addEventListener('pointercancel', stop);
   };
   const barKey = (event: KeyboardEvent) => {
-    const step = { ArrowUp: -24, ArrowDown: 24 }[event.key];
+    const step = { ArrowUp: 24, ArrowDown: -24 }[event.key];
     if (!step) return;
     event.preventDefault();
     event.stopPropagation();
@@ -383,7 +448,7 @@ function Desktop({ shell, lines, run, print, changed, reset, opened, close }: Re
 
   const usage = fs.usage();
   const used = usage.usedBlocks / usage.totalBlocks;
-  const { list, at } = visits.current;
+  const { list, at } = visits;
   const crumbs = cwd === HOME || cwd.startsWith(`${HOME}/`)
     ? [{ name: 'Home', path: HOME }, ...splitPath(cwd.slice(HOME.length)).map((name, i, all) => ({ name, path: join(HOME, all.slice(0, i + 1).join('/')) }))]
     : [{ name: 'Computer', path: '/' }, ...splitPath(cwd).map((name, i, all) => ({ name, path: `/${all.slice(0, i + 1).join('/')}` }))];
@@ -413,19 +478,12 @@ function Desktop({ shell, lines, run, print, changed, reset, opened, close }: Re
       : `${items.length} ${items.length === 1 ? 'item' : 'items'}`;
 
   return (
-    <div className={`desktop terminal-${size}`}>
-      <Terminal
-        shell={shell} lines={lines} run={(line) => run(line)} print={print} clear={() => shell.clear()} size={size} setSize={setSize} height={limit(height)}
-        inputRef={input}
-      />
+    <div className={`desktop terminal-${size}${pulling ? ' is-pulled' : ''}`}>
       {size !== 'full' && (
         <>
-          <div
-            className="bar" role="separator" tabIndex={0} aria-orientation="horizontal" aria-label="Size of the terminal" aria-valuenow={size === 'closed' ? 0 : height}
-            aria-valuemin={0} aria-valuemax={innerHeight - 200} onPointerDown={pullBar} onKeyDown={barKey} onDoubleClick={() => setSize(size === 'closed' ? 'normal' : 'closed')}
-          />
           <div className="manager">
             <nav aria-label="Places">
+              <h1 className="unseen">Linux File Manager</h1>
               {PLACES.map(([name, path, Icon]) => (
                 <button key={path} type="button" aria-current={cwd === path ? 'page' : undefined} onClick={() => goTo(path)} {...dropOn(path)}>
                   <Icon size={18} aria-hidden />
@@ -438,6 +496,29 @@ function Desktop({ shell, lines, run, print, changed, reset, opened, close }: Re
               </div>
             </nav>
             <main ref={main} tabIndex={-1} aria-label="Files">
+              <ul className={`tabs${tabs.length === 1 ? ' is-single' : ''}`} aria-label="Open folders">
+                {tabs.map((tab) => {
+                  const path = tab.id === tabId ? cwd : tab.visits.list[tab.visits.at];
+                  const name = nameOfPlace(path);
+                  return (
+                    <li key={tab.id} className={tab.id === tabId ? 'is-open' : undefined} onAuxClick={(event) => event.button === 1 && closeTab(tab.id)}>
+                      <button type="button" aria-current={tab.id === tabId ? 'true' : undefined} onClick={() => tab.id !== tabId && showTab(tab.id, path)} {...dropOn(path)}>
+                        {name}
+                      </button>
+                      {tabs.length > 1 && (
+                        <button type="button" className="close" aria-label={`Close the tab ${name}`} onClick={() => closeTab(tab.id)}>
+                          <X size={15} />
+                        </button>
+                      )}
+                    </li>
+                  );
+                })}
+                <li className="add">
+                  <button type="button" aria-label="New tab" title="New tab" onClick={() => openTab(HOME)}>
+                    <Plus size={17} />
+                  </button>
+                </li>
+              </ul>
               <div className="path-row">
                 {tool('Back', <ArrowLeft size={19} />, () => goBack(-1), at === 0)}
                 {tool('Forward', <ArrowRight size={19} />, () => goBack(1), at >= list.length - 1)}
@@ -486,19 +567,29 @@ function Desktop({ shell, lines, run, print, changed, reset, opened, close }: Re
                     {tool('Rename', <Pencil size={18} />, () => setRenaming(chosen[0].path), chosen.length !== 1)}
                     {tool('Move to the trash', <Trash2 size={18} />, () => remove(false), chosen.length === 0)}
                     <i />
+                    {tool(canUndo ? `Undo: ${canUndo.length > 60 ? `${canUndo.slice(0, 60)}…` : canUndo}` : 'Undo', <Undo2 size={18} />, takeBack, !canUndo)}
                     {tool('Add files from your computer', <Upload size={18} />, () => upload.current?.click())}
                   </>
                 )}
                 <span />
                 {tool(view === 'grid' ? 'Show as a list' : 'Show as icons', view === 'grid' ? <List size={19} /> : <LayoutGrid size={18} />, () => setView(view === 'grid' ? 'list' : 'grid'))}
+                <span className="only-wide">{tool(details ? 'Hide the details' : 'Show the details', <PanelRight size={18} />, () => setDetails(!details))}</span>
+                <button type="button" aria-label="Colours" title="Colours" aria-expanded={Boolean(colours)} onClick={(event) => setColours(colours ? null : event.currentTarget)}>
+                  <Palette size={18} />
+                </button>
+                {tool(dark ? 'Use light colours' : 'Use dark colours', dark ? <Sun size={18} /> : <Moon size={18} />, () => setTheme(dark ? 'light' : 'dark'))}
                 {tool('Help', <CircleHelp size={18} />, () => setWindow({ kind: 'help' }))}
               </div>
-              <Files
-                shell={shell} items={items} view={view} selected={selected} cursor={cursor} cut={new Set(clipboard?.cut ? clipboard.paths : [])} draft={draft}
-                renaming={renaming} select={select} open={open} menu={showMenu} nameNew={nameNew} rename={rename} addFiles={addFiles}
-                move={(paths, folder) => bring('mv', paths, folder)}
-                emptyText={problem || (query ? `Nothing here has "${query.trim()}" in its name` : inTrash ? 'The trash is empty' : 'This folder is empty. Right-click to make something.')}
-              />
+              <div className="beside">
+                <Files
+                  shell={shell} items={items} place={`${tabId} ${query.trim() ? 'search' : cwd}`} openInTab={openTab}
+                  view={view} selected={selected} cursor={cursor} cut={new Set(clipboard?.cut ? clipboard.paths : [])} draft={draft}
+                  renaming={renaming} select={select} open={open} menu={showMenu} nameNew={nameNew} rename={rename} addFiles={addFiles}
+                  move={(paths, folder) => bring('mv', paths, folder)}
+                  emptyText={problem || (query ? `Nothing here has "${query.trim()}" in its name` : inTrash ? 'The trash is empty' : 'This folder is empty. Right-click to make something.')}
+                />
+                {details && <Details shell={shell} chosen={chosen} />}
+              </div>
               <footer>
                 <span>{summary}</span>
                 <span role="status" className={message?.bad ? 'is-bad' : undefined}>
@@ -507,12 +598,21 @@ function Desktop({ shell, lines, run, print, changed, reset, opened, close }: Re
               </footer>
             </main>
           </div>
+          <div
+            className="bar" role="separator" tabIndex={0} aria-orientation="horizontal" aria-label="Size of the terminal" aria-valuenow={size === 'closed' ? 0 : height}
+            aria-valuemin={0} aria-valuemax={innerHeight - 200} onPointerDown={pullBar} onKeyDown={barKey} onDoubleClick={() => setSize(size === 'closed' ? 'normal' : 'closed')}
+          />
         </>
       )}
+      <Terminal
+        shell={shell} lines={lines} run={(line) => run(line)} print={print} clear={() => shell.clear()} size={size} setSize={setSize} height={limit(height)}
+        inputRef={input}
+      />
 
       <input ref={upload} type="file" multiple hidden onChange={(event) => { if (event.target.files) void addFiles(event.target.files); event.target.value = ''; }} />
+      {colours && <Colours button={colours} colour={colour} choose={setColour} close={closeColours} />}
       {menu && <Menu {...menu} close={() => { setMenu(null); main.current?.focus(); }} />}
-      {opened && <FileWindow key={opened} shell={shell} path={opened} close={close} saved={changed} />}
+      {opened && <FileWindow key={opened} shell={shell} path={opened} close={close} saved={() => changed(`edit ${baseName(opened)}`)} />}
       {window_?.kind === 'help' && (
         <Help
           close={() => setWindow(null)}

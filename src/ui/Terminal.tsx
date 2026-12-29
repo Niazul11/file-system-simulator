@@ -1,5 +1,5 @@
 import { ChevronDown, ChevronUp, Maximize2, Minimize2, SquareTerminal } from 'lucide-react';
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type RefObject } from 'react';
 import type { Shell } from '../shell/shell';
 import type { Line } from '../useComputer';
 
@@ -95,7 +95,7 @@ export function Terminal({ shell, lines, run, print, clear, size, setSize, heigh
           {size === 'full' ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
         </button>
         <button type="button" onClick={() => setSize(size === 'closed' ? 'normal' : 'closed')} aria-label={size === 'closed' ? 'Open the terminal' : 'Close the terminal'}>
-          {size === 'closed' ? <ChevronDown size={18} /> : <ChevronUp size={18} />}
+          {size === 'closed' ? <ChevronUp size={18} /> : <ChevronDown size={18} />}
         </button>
       </header>
       <div className="screen" ref={screen} onClick={() => !window.getSelection()?.toString() && inputRef.current?.focus()}>
@@ -106,7 +106,7 @@ export function Terminal({ shell, lines, run, print, clear, size, setSize, heigh
           {lines.map((line) => (
             <pre key={line.id} className={`line is-${line.kind}`}>
               {line.place !== undefined && <Prompt place={line.place} />}
-              {line.kind === 'command' ? <span className={line.byMouse ? 'by-mouse' : undefined}>{line.text}</span> : <Colored text={line.text} />}
+              {line.kind === 'command' ? <span className={line.byMouse ? 'by-mouse' : undefined} style={{ '--letters': line.text.length } as CSSProperties}>{line.text}</span> : <Colored text={line.text} />}
             </pre>
           ))}
         </div>
