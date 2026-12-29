@@ -9,8 +9,8 @@ const Picture = ({ children }: { children: ReactNode }) => (
 export const FolderPicture = ({ full }: { full: boolean }) => (
   <Picture>
     <path d="M6 10a4 4 0 0 1 4-4h14l6 6h24a4 4 0 0 1 4 4v30a4 4 0 0 1-4 4H10a4 4 0 0 1-4-4Z" fill="var(--folder-back)" />
-    {full && <path d="M12 16h40v12H12z" fill="#fff" />}
-    <path d="M6 23a3 3 0 0 1 3-3h46a3 3 0 0 1 3 3v23a4 4 0 0 1-4 4H10a4 4 0 0 1-4-4Z" fill="var(--folder)" />
+    {full && <path d="M12 15h40v14H12z" fill="#fff" />}
+    <path className="lid" d="M6 23a3 3 0 0 1 3-3h46a3 3 0 0 1 3 3v23a4 4 0 0 1-4 4H10a4 4 0 0 1-4-4Z" fill="var(--folder)" />
   </Picture>
 );
 

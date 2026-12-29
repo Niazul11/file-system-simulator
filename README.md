@@ -6,9 +6,9 @@
 
 **[Open the live demo](https://niazul11.github.io/file-system-simulator/)**
 
-Folders and files at the bottom, a terminal at the top. Every click runs an ordinary Linux command, and the terminal shows which one: a new folder is `mkdir`, dragging a file is `mv`, the trash is `gio trash`. It works the other way round too, so what you type changes the folder below.
+Folders and files at the top, a terminal at the bottom. Every click runs an ordinary Linux command, and the terminal shows which one: a new folder is `mkdir`, dragging a file is `mv`, the trash is `gio trash`. It works the other way round too, so what you type changes the folder above.
 
-![The terminal with two commands, and below it the Documents folder](docs/preview.png)
+![The Documents folder, and below it the terminal with three commands](docs/preview.png)
 
 ## What you can do
 
@@ -16,6 +16,9 @@ Folders and files at the bottom, a terminal at the top. Every click runs an ordi
 - **With the keyboard:** arrow keys, Enter, Backspace, F2, Delete, Ctrl+C, X, V and A. The help button lists all shortcuts.
 - **With the terminal:** about 50 commands, with pipes, `>`, `>>`, `<`, `&&`, `||`, `*`, `?`, quotes, variables, history and Tab. For example: `sort shopping.txt | uniq -c | sort -rn`
 - **Permissions:** `/etc` belongs to root. Changing it needs `sudo`, as on a real computer.
+- **Undo:** Ctrl+Z takes back the last change, also one that was typed in the terminal.
+- **Tabs and a side panel:** keep several folders open, and see a picture or the beginning of a text file without opening it.
+- **Colours:** six sets, each in light and dark.
 - **The terminal can be resized,** closed or opened over the whole page.
 
 Files are stored in the browser and are still there after a reload. On a phone, tap to open and hold for the menu.
@@ -51,6 +54,10 @@ Creating one file changes the bitmaps, the inode table and a directory. If the p
 
 When the disk is opened again, a journal with a valid commit block is finished, and any other journal is thrown away. The code is in [`src/fs/journal.ts`](src/fs/journal.ts).
 
+### Undo
+
+The disk already keeps a list of the blocks it has written. Before a changed block is forgotten, its old content is kept, so undo only has to put those blocks back. It works for every command without knowing what the command did. The last 50 changes can be taken back until the page is reloaded. The code is in [`src/fs/history.ts`](src/fs/history.ts).
+
 ## Tests
 
 ```bash
@@ -61,6 +68,7 @@ npm run dev
 
 - **Every possible power cut:** each operation is interrupted after every single block write. Afterwards it must be complete or must not have happened, and the check must find no problem.
 - **5,000 random commands** with power cuts in between must always match a simple in-memory model.
+- **Undo** must bring the disk back byte for byte after each command.
 - **The shell:** pipes, quotes, patterns, permissions, the trash, Tab, error messages, and file names such as `it's`, `-rf`, `$HOME` or `ছবি.txt`.
 
 ## Limits
@@ -71,11 +79,11 @@ This is a simulation in the browser. It does not run real Linux programs or touc
 
 ```text
 src/
-├── fs/              # disk, layout, journal, files and folders, fsck
+├── fs/              # disk, layout, journal, undo, files and folders, fsck
 ├── shell/           # reads the command line, runs the commands
-├── ui/              # terminal, files, menu and windows
+├── ui/              # terminal, files, details, colours, menu and windows
 ├── App.tsx          # turns mouse and keyboard into commands
 ├── useComputer.ts   # starts the disk and the shell, saves the disk
 └── seed.ts          # the first files
-test/                # file system and shell tests
+test/                # file system, undo and shell tests
 ```

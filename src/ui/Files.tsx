@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type DragEvent, type MouseEvent, type PointerEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type MouseEvent, type PointerEvent } from 'react';
 import { dateLabel, imageType, kindOf, sizeLabel, type Item } from '../files';
 import { modeText, userName } from '../shell/format';
 import type { Shell } from '../shell/shell';
@@ -9,6 +9,7 @@ export type Draft = 'folder' | 'file';
 interface Props {
   shell: Shell;
   items: Item[];
+  place: string; // changes when another folder or a search is shown
   view: 'grid' | 'list';
   selected: ReadonlySet<string>; // paths
   cursor: string | null; // the path that the arrow keys start from
@@ -18,6 +19,7 @@ interface Props {
   emptyText: string;
   select: (paths: string[], cursor?: string | null) => void;
   open: (item: Item) => void;
+  openInTab: (path: string) => void;
   menu: (at: { x: number; y: number }, item: Item | null) => void;
   nameNew: (name: string | null) => void; // null when it was cancelled
   rename: (item: Item, name: string | null) => void;
@@ -62,7 +64,7 @@ function NameField({ value, label, isNew, done }: { value: string; label: string
 }
 
 // Pictures show themselves, everything else shows what kind of file it is.
-function Preview({ shell, item }: { shell: Shell; item: Item }) {
+export function Preview({ shell, item }: { shell: Shell; item: Item }) {
   const type = imageType(item.path);
   const { info, path } = item;
   const url = useMemo(() => {
@@ -93,6 +95,10 @@ export function Files(props: Props) {
   const [frame, setFrame] = useState<{ left: number; top: number; width: number; height: number } | null>(null);
   const [target, setTarget] = useState<string | null>(null); // the folder under the dragged files
   const pressTimer = useRef(0);
+
+  // What was already here when the folder was opened comes in one after the other, new things appear on their own.
+  const first = useRef({ place: '', paths: new Map<string, number>() });
+  if (first.current.place !== props.place) first.current = { place: props.place, paths: new Map(items.map((item, i) => [item.path, Math.min(i, 24)])) };
 
   useEffect(() => {
     if (cursor) box.current?.querySelector(`[data-path="${CSS.escape(cursor)}"]`)?.scrollIntoView({ block: 'nearest' });
@@ -209,7 +215,7 @@ export function Files(props: Props) {
           <span>Owner</span>
         </div>
       )}
-      <div className="items" role="listbox" aria-multiselectable aria-label="Files and folders">
+      <div className="items" key={props.place} role="listbox" aria-multiselectable aria-label="Files and folders">
         {draft && (
           <div className="item is-selected">
             {draft === 'folder' ? <FolderPicture full={false} /> : <FilePicture />}
@@ -219,6 +225,8 @@ export function Files(props: Props) {
         {items.map((item) => {
           const isFolder = item.info.type === 'directory';
           const classes = ['item', selected.has(item.path) && 'is-selected', cut.has(item.path) && 'is-cut', target === item.path && 'is-target', cursor === item.path && 'is-cursor'];
+          const order = first.current.paths.get(item.path);
+          classes.push(order === undefined ? 'is-new' : 'is-first');
           return (
             <div
               key={item.path}
@@ -227,9 +235,13 @@ export function Files(props: Props) {
               aria-selected={selected.has(item.path)}
               aria-label={describe(item)}
               className={classes.filter(Boolean).join(' ')}
+              style={{ '--order': order ?? 0 } as CSSProperties}
               draggable={canDrag && renaming !== item.path}
               onClick={(event) => click(event, item)}
               onDoubleClick={() => open(item)}
+              onAuxClick={(event) => {
+                if (event.button === 1 && isFolder) props.openInTab(item.path);
+              }}
               onPointerDown={(event) => touchStart(event, item)}
               onDragStart={(event) => dragStart(event, item)}
               onDragEnter={() => setTarget(isFolder && !selected.has(item.path) ? item.path : null)}
